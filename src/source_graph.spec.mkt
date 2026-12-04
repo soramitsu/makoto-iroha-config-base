@@ -1,0 +1,30 @@
+use payload::Span;
+/// Source spans in Rust ConfigReader merge order. They refer to the caller's bounded arena.
+#[derive(Copy)]
+pub struct Sources {
+    pub count: usize,
+    pub bytes: usize,
+    pub order: [u8; 64],
+    pub starts: [usize; 64],
+    pub ends: [usize; 64],
+    origins: [u8; 64],
+    lengths: [usize; 64],
+}
+/// Traverse one root TOML path. The caller owns the raw arena (8 MiB maximum) and the 64x4096-byte path workspace.
+/// Paths may name secret-bearing operator files; the caller must wipe both buffers after decoding.
+pub fn read(root: &[u8], length: usize, arena: &mut [u8], paths: &mut [u8]) -> Option<Sources>
+    uses io;
+
+/// Copy the path of the unique source identified by an entry of Sources.order.
+pub fn origin(sources: &Sources, paths: &[u8], index: usize, out: &mut [u8]) -> Option<usize>;
+/// Resolve an absolute or source-relative local path using the Rust source's containing directory.
+pub fn relative(
+    parent: &[u8],
+    length: usize,
+    child: &[u8],
+    used: usize,
+    out: &mut [u8],
+) -> Option<usize>;
+/// Read at most the supplied buffer's length (up to 1 MiB), checking the opened file and name.
+pub fn public_file(path: &[u8], length: usize, out: &mut [u8]) -> Option<usize>
+    uses io;

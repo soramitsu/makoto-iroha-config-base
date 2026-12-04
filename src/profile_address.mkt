@@ -1,0 +1,412 @@
+fn number(data: &[u8], start: usize, end: usize, max: u32) -> Option<u16> {
+    if start >= end || end > data.len() {
+        return None;
+    }
+    let mut i = start;
+    if data[i] == 43 {
+        i += 1;
+    }
+    if i == end {
+        return None;
+    }
+    let mut n = 0u32;
+    while i < end
+        decreases end - i
+    {
+        let c = data[i];
+        if c < 48 || c > 57 {
+            return None;
+        }
+        let d = (c - 48) as u32;
+        if n > (max - d) / 10 {
+            return None;
+        }
+        n = n * 10 + d;
+        i += 1;
+    }
+    Some(n as u16)
+}
+fn ipv4(data: &[u8], s: Span, out: &mut [u8; 16]) -> bool {
+    let mut at = s.start;
+    let mut i: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        let mut end = at;
+        while end < s.end && data[end] != 46
+            decreases s.end - end
+        {
+            end += 1;
+        }
+        match number(&data, at, end, 255) {
+            Some(v) => {
+                out[i] = v as u8;
+            }
+            None => {
+                return false;
+            }
+        }
+        if i == 3 {
+            return end == s.end;
+        }
+        if end == s.end {
+            return false;
+        }
+        at = end + 1;
+        i += 1;
+    }
+    false
+}
+fn groups(data: &[u8], start: usize, end: usize, words: &mut [u16; 8]) -> Option<usize> {
+    if start == end {
+        return Some(0usize);
+    }
+    let mut at = start;
+    let mut k: usize = 0;
+    while at < end
+        decreases end - at
+    {
+        if k == 8 {
+            return None;
+        }
+        let mut pos = at;
+        let mut w = 0u16;
+        while pos < end && data[pos] != 58
+            decreases end - pos
+        {
+            if pos - at == 4 {
+                return None;
+            }
+            let d = match config_literal::nibble(data[pos]) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            w = (w << 4) | (d as u16);
+            pos += 1;
+        }
+        if at == pos {
+            return None;
+        }
+        words[k] = w;
+        k += 1;
+        at = pos;
+        if at < end {
+            at += 1;
+            if at == end {
+                return None;
+            }
+        }
+    }
+    Some(k)
+}
+fn ipv6(data: &[u8], s: Span, out: &mut [u8; 16]) -> bool {
+    let mut cut = s.end;
+    let mut i = s.start;
+    while i < s.end && cut == s.end
+        decreases s.end - i
+    {
+        if data[i] == 58 && i + 1 < s.end && data[i + 1] == 58 {
+            cut = i;
+        }
+        i += 1;
+    }
+    let mut words = [0u16; 8];
+    let head = groups(&data, s.start, cut, &mut words);
+    let n = match head {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if cut == s.end {
+        if n != 8 {
+            return false;
+        }
+    } else {
+        let mut tail = [0u16; 8];
+        let read = groups(&data, cut + 2, s.end, &mut tail);
+        let m = match read {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if n + m >= 8 {
+            return false;
+        }
+        i = 0;
+        while i < m
+            decreases m - i
+        {
+            words[8 - m + i] = tail[i];
+            i += 1;
+        }
+    }
+    i = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        out[i * 2] = (words[i] >> 8) as u8;
+        out[i * 2 + 1] = (words[i] & 255u16) as u8;
+        i += 1;
+    }
+    true
+}
+fn digits(out: &mut [u8; 253], at: usize, n: u16, base: u16) -> usize {
+    let chars = b"0123456789abcdef";
+    let mut b = [0u8; 5];
+    let mut count: usize = 1;
+    let mut v = n;
+    b[0] = chars[(v % base) as usize];
+    v /= base;
+    while v > 0
+        decreases v
+    {
+        b[count] = chars[(v % base) as usize];
+        count += 1;
+        v /= base;
+    }
+    let end = at + count;
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        out[at + i] = b[count - 1 - i];
+        i += 1;
+    }
+    end
+}
+fn address_text(addr: &mut Address) {
+    let mut at: usize = 0;
+    let mut i: usize = 0;
+    if addr.kind == 0 {
+        while i < 4
+            decreases 4 - i
+        {
+            if i > 0 {
+                addr.host[at] = 46;
+                at += 1;
+            }
+            let value = addr.ip[i] as u16;
+            let end = digits(&mut addr.host, at, value, 10);
+            at = end;
+            i += 1;
+        }
+    } else {
+        let mut start: usize = 8;
+        let mut run: usize = 0;
+        while i < 8
+            decreases 8 - i
+        {
+            if addr.ip[2 * i] == 0 && addr.ip[2 * i + 1] == 0 {
+                let first = i;
+                i += 1;
+                while i < 8 && addr.ip[2 * i] == 0 && addr.ip[2 * i + 1] == 0
+                    decreases 8 - i
+                {
+                    i += 1;
+                }
+                if i - first >= 2 && i - first > run {
+                    start = first;
+                    run = i - first;
+                }
+            } else {
+                i += 1;
+            }
+        }
+        i = 0;
+        while i < 8
+            decreases 8 - i
+        {
+            if i == start {
+                addr.host[at] = 58;
+                addr.host[at + 1] = 58;
+                at += 2;
+                i += run;
+            } else {
+                if at > 0 && addr.host[at - 1] != 58 {
+                    addr.host[at] = 58;
+                    at += 1;
+                }
+                let word = ((addr.ip[i * 2] as u16) << 8) | (addr.ip[i * 2 + 1] as u16);
+                let end = digits(&mut addr.host, at, word, 16);
+                at = end;
+                i += 1;
+            }
+        }
+    }
+    addr.length = at;
+}
+fn raw(data: &[u8], s: Span, canonical: bool) -> Option<Address> {
+    if s.start >= s.end || s.end > data.len() {
+        return None;
+    }
+    let bracket = data[s.start] == 91;
+    let begin = if bracket { s.start + 1 } else { s.start };
+    let until = if bracket { 93u8 } else { 58u8 };
+    let mut end = begin;
+    while end < s.end && data[end] != until
+        decreases s.end - end
+    {
+        end += 1;
+    }
+    if end == begin || end == s.end {
+        return None;
+    }
+    let sep = if bracket { end + 1 } else { end };
+    if sep >= s.end || data[sep] != 58 {
+        return None;
+    }
+    let port = match number(&data, sep + 1, s.end, 65535) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if canonical && (data[sep + 1] == 43 || (s.end - sep > 2 && data[sep + 1] == 48)) {
+        return None;
+    }
+    let mut addr = Address { kind: 0, ip: [0u8; 16], host: [0u8; 253], length: 0, port: port };
+    if bracket {
+        let valid = ipv6(&data, Span { start: begin, end: end }, &mut addr.ip);
+        if !valid {
+            return None;
+        }
+        addr.kind = 1;
+    } else {
+        let v4 = ipv4(&data, Span { start: begin, end: end }, &mut addr.ip);
+        if !v4 {
+            if end - begin > 253 {
+                return None;
+            }
+            addr.ip = [0u8; 16];
+            addr.kind = 2;
+            addr.length = end - begin;
+            let mut i: usize = 0;
+            while i < addr.length
+                decreases addr.length - i
+            {
+                let c = data[begin + i];
+                if c == 0 || (canonical && c >= 65 && c <= 90) {
+                    return None;
+                }
+                addr.host[i] = c;
+                i += 1;
+            }
+            return Some(addr);
+        }
+    }
+    address_text(&mut addr);
+    if canonical {
+        if addr.length != end - begin {
+            return None;
+        }
+        let mut i: usize = 0;
+        while i < addr.length
+            decreases addr.length - i
+        {
+            if data[begin + i] != addr.host[i] {
+                return None;
+            }
+            i += 1;
+        }
+    }
+    Some(addr)
+}
+pub fn literal(data: &[u8], s: Span) -> Option<Address> {
+    let tag = b"addr";
+    match config_literal::checked(&data, s, &tag) {
+        Some(body) => raw(&data, body, true),
+        None => None,
+    }
+}
+pub fn parse(data: &[u8], s: Span) -> Option<Address> {
+    let direct = raw(&data, s, false);
+    if direct != None {
+        return direct;
+    }
+    let tag = b"addr";
+    match config_literal::checked(&data, s, &tag) {
+        Some(body) => raw(&data, body, false),
+        None => None,
+    }
+}
+pub fn configured(data: &[u8], s: Span) -> Option<Address> {
+    if s.start > s.end || s.end > data.len() {
+        return None;
+    }
+    let checked = s.end - s.start >= 5
+        && data[s.start] == 97
+        && data[s.start + 1] == 100
+        && data[s.start + 2] == 100
+        && data[s.start + 3] == 114
+        && data[s.start + 4] == 58;
+    let decoded = if checked { literal(&data, s) } else { raw(&data, s, false) };
+    let mut a = match decoded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if a.kind == 2 {
+        let mut i: usize = 0;
+        while i < a.length
+            decreases a.length - i
+        {
+            let c = a.host[i];
+            if c >= 65 && c <= 90 {
+                a.host[i] = c + 32;
+            } else if !((c >= 97 && c <= 122)
+                || (c >= 48 && c <= 57)
+                || c == 45
+                || c == 46
+                || c == 95) {
+                return None;
+            }
+            i += 1;
+        }
+    }
+    Some(a)
+}
+#[test]
+fn raw_node_and_checked_address_have_the_stock_normalization() {
+    let raw = b"Node-0.Example.COM:01337";
+    let peer = parse(&raw, Span { start: 0, end: raw.len() });
+    let node = configured(&raw, Span { start: 0, end: raw.len() });
+    let a = match peer {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let b = match node {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    assert a.kind == 2 && a.host[0] == 78 && b.host[0] == 110 && a.port == 1337 && b.port == 1337;
+    let checked = b"addr:127.0.0.1:1337#8F78";
+    let good = configured(&checked, Span { start: 0, end: checked.len() });
+    let invalid = b"bad host:1337";
+    let bad = configured(&invalid, Span { start: 0, end: invalid.len() });
+    let v6 = b"[2001:0DB8:0:0:1:0:0:1]:80";
+    let normalized = parse(&v6, Span { start: 0, end: v6.len() });
+    let ip = match normalized {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    assert good != None
+        && bad == None
+        && ip.kind == 1
+        && ip.length == 17
+        && ip.host[8] == 58
+        && ip.port == 80;
+}

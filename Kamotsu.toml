@@ -1,0 +1,17 @@
+[package]
+name = "iroha_config_base"
+version = "0.1.0"
+edition = "2027"
+
+[toolchain]
+makoto = "0.1.0"
+
+[library]
+modules = ["config_literal", "profile_address", "source_graph"]
+
+[dependencies]
+norito = { path = "../norito" }
+toml = { path = "../toml" }
+
+[capabilities]
+io = true

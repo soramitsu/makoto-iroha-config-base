@@ -1,0 +1,79 @@
+pub fn nibble(c: u8) -> Option<u8> {
+    if c >= 48 && c <= 57 {
+        Some(c - 48)
+    } else if c >= 65 && c <= 70 {
+        Some(c - 55)
+    } else if c >= 97 && c <= 102 {
+        Some(c - 87)
+    } else {
+        None
+    }
+}
+pub fn checked(data: &[u8], s: Span, tag: &[u8]) -> Option<Span> {
+    if s.start > s.end || s.end > data.len() || s.end - s.start <= tag.len() + 6 {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < tag.len()
+        decreases tag.len() - i
+    {
+        if data[s.start + i] != tag[i] {
+            return None;
+        }
+        i += 1;
+    }
+    let at = s.start + tag.len();
+    let stop = s.end - 5;
+    if data[at] != 58 || data[stop] != 35 {
+        return None;
+    }
+    let mut crc = 0xffffu16;
+    i = s.start;
+    while i < stop
+        decreases stop - i
+    {
+        crc ^= (data[i] as u16) << 8;
+        let mut bit: usize = 0;
+        while bit < 8
+            decreases 8 - bit
+        {
+            let high = (crc & 0x8000u16) != 0;
+            crc = (crc & 0x7fffu16) << 1;
+            if high {
+                crc ^= 0x1021u16;
+            }
+            bit += 1;
+        }
+        i += 1;
+    }
+    let digits = b"0123456789ABCDEF";
+    i = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        let shift = (12 - 4 * i) as u32;
+        if data[stop + 1 + i] != digits[((crc >> shift) & 15u16) as usize] {
+            return None;
+        }
+        i += 1;
+    }
+    Some(Span { start: at + 1, end: stop })
+}
+
+#[test]
+fn checksum_and_canonical_spelling_are_bound_to_the_tag_and_body() {
+    let tag = b"addr";
+    let input = b"addr:127.0.0.1:1337#8F78";
+    let span = Span { start: 0, end: input.len() };
+    let good = checked(&input, span, &tag);
+    let changed = b"addr:127.0.0.1:1338#8F78";
+    let mismatch = checked(&changed, span, &tag);
+    let lower = b"addr:127.0.0.1:1337#8f78";
+    let wrong_case = checked(&lower, span, &tag);
+    let other = b"hash";
+    let wrong_tag = checked(&input, span, &other);
+    assert good == Some(Span { start: 5, end: 19 })
+        && mismatch == None
+        && wrong_case == None
+        && wrong_tag == None;
+}

@@ -1,0 +1,415 @@
+use toml_reader::cursor;
+fn same(a: &[u8], b: &[u8], n: usize) -> bool {
+    if n > a.len() || n > b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+fn copy(data: &[u8], at: usize, n: usize, out: &mut [u8], offset: usize) -> bool {
+    if at > data.len() || n > data.len() - at || offset > out.len() || n > out.len() - offset {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        out[offset + i] = data[at + i];
+        i += 1;
+    }
+    true
+}
+fn same_path_file(path: &[u8], length: usize, stamp: &[u8; 64]) -> bool
+    uses io
+{
+    let fd = os_open(&path, length, 0);
+    if fd < 0 {
+        return false;
+    }
+    let mut next = [0u8; 64];
+    let got = os_file_snapshot(fd, &mut next);
+    let closed = os_close(fd);
+    got == 64 && closed == 0 && same(&stamp, &next, 64)
+}
+fn load_file(
+    fd: i64,
+    path: &[u8],
+    length: usize,
+    stamp: &[u8; 64],
+    arena: &mut [u8],
+    start: usize,
+) -> Option<usize>
+    uses io
+{
+    let sz = match payload::read_word(&stamp, 24, 32, 8) {
+        Some(w) => w.value,
+        None => {
+            return None;
+        }
+    };
+    if sz > 1048576
+        || start > 8388608
+        || start > arena.len()
+        || sz > (8388608 - start) as u64
+        || sz > (arena.len() - start) as u64 {
+        return None;
+    }
+    let end = start + sz as usize;
+    let mut at = start;
+    while at < end
+        decreases end - at
+    {
+        let n = os_read(fd, &mut arena, at, end - at);
+        if n <= 0 || n as usize > end - at {
+            return None;
+        }
+        at += n as usize;
+    }
+    let mut one = [0u8; 1];
+    let eof = os_read(fd, &mut one, 0, 1);
+    let mut final_stamp = [0u8; 64];
+    let got = os_file_snapshot(fd, &mut final_stamp);
+    if eof != 0 || got != 64 || !same(&stamp, &final_stamp, 64) {
+        return None;
+    }
+    let stable = same_path_file(&path, length, &stamp);
+    if stable { Some(end) } else { None }
+}
+fn find_extends(data: &[u8], s: Span) -> Option<Span> {
+    let mut c = cursor(s.start, s.end);
+    let mut selected = Span { start: 0, end: 0 };
+    let expected = b"extends";
+    while c.pos < c.end
+        decreases c.end - c.pos
+    {
+        let field = toml_reader::next(&data, &mut c);
+        match field {
+            Some(f) => {
+                if f.length > 7 && f.path[7] == 46 && same(&f.path, &expected, 7) {
+                    return None;
+                }
+                if f.length == 7 && same(&f.path, &expected, 7) {
+                    if f.kind != 0 || selected.end != 0 {
+                        return None;
+                    }
+                    selected = f.value;
+                }
+            }
+            None => {
+                if !c.ok {
+                    return None;
+                }
+            }
+        }
+    }
+    if !c.ok {
+        return None;
+    }
+    Some(selected)
+}
+fn set_path(
+    data: &[u8],
+    s: Span,
+    parent: &[u8],
+    length: usize,
+    paths: &mut [u8],
+    slot: usize,
+) -> Option<usize> {
+    let mut word = [0u8; 4096];
+    let decoded = toml_reader::string(&data, s, &mut word);
+    let n = match decoded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if n == 0 || n >= 4096 || slot >= 64 {
+        return None;
+    }
+    let mut joined = [0u8; 4096];
+    let span = relative(&parent, length, &word, n, &mut joined);
+    let used = match span {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let wrote = copy(&joined, 0, used, &mut paths, 4096 * slot);
+    if wrote { Some(used) } else { None }
+}
+fn extend(
+    data: &[u8],
+    s: Span,
+    parent: &[u8],
+    length: usize,
+    paths: &mut [u8],
+    lengths: &mut [usize; 64],
+    first: usize,
+) -> Option<usize> {
+    if s.start == s.end {
+        return Some(first);
+    }
+    let mut next = first;
+    if data[s.start] != 91 {
+        if next >= 64 {
+            return None;
+        }
+        let path = set_path(&data, s, &parent, length, &mut paths, next);
+        lengths[next] = match path {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        return Some(next + 1);
+    }
+    let mut items = match toml_reader::array(&data, s) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    while items.pos < items.end
+        decreases items.end - items.pos
+    {
+        let element = toml_reader::element(&data, &mut items);
+        match element {
+            Some(word) => {
+                if next >= 64 {
+                    return None;
+                }
+                let path = set_path(&data, word, &parent, length, &mut paths, next);
+                lengths[next] = match path {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                next += 1;
+            }
+            None => {
+                if !items.ok {
+                    return None;
+                }
+            }
+        }
+    }
+    if items.ok { Some(next) } else { None }
+}
+pub fn relative(
+    parent: &[u8],
+    length: usize,
+    child: &[u8],
+    used: usize,
+    out: &mut [u8],
+) -> Option<usize> {
+    if length > parent.len() || used == 0 || used > child.len() {
+        return None;
+    }
+    let mut prefix: usize = 0;
+    if child[0] != 47 {
+        let mut i: usize = 0;
+        while i < length
+            decreases length - i
+        {
+            if parent[i] == 47 {
+                prefix = i + 1;
+            }
+            i += 1;
+        }
+    }
+    if prefix >= 4096 || used >= 4096 - prefix {
+        return None;
+    }
+    let a = copy(&parent, 0, prefix, &mut out, 0);
+    let b = copy(&child, 0, used, &mut out, prefix);
+    if a && b { Some(prefix + used) } else { None }
+}
+pub fn public_file(path: &[u8], length: usize, out: &mut [u8]) -> Option<usize> {
+    let fd = os_open(&path, length, 0);
+    if fd < 0 {
+        return None;
+    }
+    let mut stamp = [0u8; 64];
+    let n = os_file_snapshot(fd, &mut stamp);
+    let mut value: Option<usize> = None;
+    if n == 64 {
+        value = load_file(fd, &path, length, &stamp, &mut out, 0);
+    }
+    let closed = os_close(fd);
+    if closed == 0 { value } else { None }
+}
+pub fn origin(sources: &Sources, paths: &[u8], index: usize, out: &mut [u8]) -> Option<usize> {
+    if index >= sources.count {
+        return None;
+    }
+    let at = (sources.origins[index] as usize) * 4096;
+    let length = sources.lengths[index];
+    let ok = copy(&paths, at, length, &mut out, 0);
+    if ok { Some(length) } else { None }
+}
+pub fn read(root: &[u8], length: usize, arena: &mut [u8], paths: &mut [u8]) -> Option<Sources> {
+    if length == 0 || length >= 4096 || length > root.len() || paths.len() < 262144 {
+        return None;
+    }
+    let staged = copy(&root, 0, length, &mut paths, 0);
+    if !staged {
+        return None;
+    }
+    let mut sources = Sources {
+        count: 0,
+        bytes: 0,
+        order: [0u8; 64],
+        starts: [0usize; 64],
+        ends: [0usize; 64],
+        origins: [0u8; 64],
+        lengths: [0usize; 64],
+    };
+    let mut lengths = [0usize; 64];
+    lengths[0] = length;
+    let mut parents = [0u8; 64];
+    let mut ids = [0u8; 1024];
+    let mut phases = [0u8; 64];
+    let mut stack = [0u8; 128];
+    let mut size: usize = 1;
+    let mut refs: usize = 1;
+    let mut unique: usize = 0;
+    let mut steps: usize = 0;
+    while size > 0 && steps < 128
+        decreases 128 - steps
+    {
+        steps += 1;
+        size -= 1;
+        let code = stack[size] as usize;
+        if code >= 64 {
+            let index = code - 64;
+            sources.order[sources.count] = index as u8;
+            sources.count += 1;
+            phases[index] = 2;
+        } else {
+            let mut name = [0u8; 4096];
+            let l = lengths[code];
+            let named = copy(&paths, 4096 * code, l, &mut name, 0);
+            if !named {
+                return None;
+            }
+            let fd = os_open(&name, l, 0);
+            if fd < 0 {
+                return None;
+            }
+            let mut stamp = [0u8; 64];
+            let num = os_file_snapshot(fd, &mut stamp);
+            if num != 64 {
+                let closed = os_close(fd);
+                return None;
+            }
+            let mut at: usize = 0;
+            let mut matched = false;
+            while at < unique && !matched
+                decreases unique - at + if matched { 0 } else { 1 }
+            {
+                let mut id = [0u8; 16];
+                let copied = copy(&ids, at * 16, 16, &mut id, 0);
+                if copied && same(&id, &stamp, 16) {
+                    matched = true;
+                } else {
+                    at += 1;
+                }
+            }
+            if matched {
+                let closed = os_close(fd);
+                if closed != 0 || phases[at] == 1 {
+                    return None;
+                }
+            } else {
+                if unique >= 64 {
+                    let closed = os_close(fd);
+                    return None;
+                }
+                let start = sources.bytes;
+                let outcome = load_file(fd, &name, l, &stamp, &mut arena, start);
+                let closed = os_close(fd);
+                let end = match outcome {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                if closed != 0 {
+                    return None;
+                }
+                let saved = copy(&stamp, 0, 16, &mut ids, unique * 16);
+                if !saved {
+                    return None;
+                }
+                if !payload::valid_utf8(&arena, start, end) {
+                    return None;
+                }
+                sources.origins[unique] = code as u8;
+                sources.lengths[unique] = l;
+                sources.starts[unique] = start;
+                sources.ends[unique] = end;
+                sources.bytes = end;
+                phases[unique] = 1;
+                stack[size] = (64 + unique) as u8;
+                size += 1;
+                unique += 1;
+                let includes = match find_extends(&arena, Span { start: start, end: end }) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                let prev = refs;
+                let loaded = extend(&arena, includes, &name, l, &mut paths, &mut lengths, prev);
+                refs = match loaded {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                let depth = parents[code] as usize;
+                if refs > prev && depth >= 32 {
+                    return None;
+                }
+                let mut rev = refs;
+                while rev > prev
+                    decreases rev - prev
+                {
+                    rev -= 1;
+                    parents[rev] = (depth + 1) as u8;
+                    stack[size] = rev as u8;
+                    size += 1;
+                }
+            }
+        }
+    }
+    if size == 0 { Some(sources) } else { None }
+}
+
+#[test]
+fn relatives_use_the_declaring_files_directory_and_preserve_absolute_paths() {
+    let parent = b"/home/test/one.toml";
+    let child = b"../policy/id";
+    let absolute = b"/var/record";
+    let mut out = [0u8; 64];
+    let n = relative(&parent, parent.len(), &child, child.len(), &mut out);
+    let expected = b"/home/test/../policy/id";
+    let equivalent = same(&out, &expected, expected.len());
+    let a = relative(&parent, parent.len(), &absolute, absolute.len(), &mut out);
+    let equal = same(&out, &absolute, absolute.len());
+    let empty = relative(&parent, parent.len(), &absolute, 0, &mut out);
+    assert n == Some(23usize)
+        && equivalent
+        && a == Some(11usize)
+        && equal
+        && empty == None;
+}

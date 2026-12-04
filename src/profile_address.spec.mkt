@@ -1,0 +1,16 @@
+use payload::Span;
+/// Rust SocketAddr plus its original host_str() projection. IPv4 occupies the first four ip bytes.
+#[derive(Copy)]
+pub struct Address {
+    pub kind: u8,
+    pub ip: [u8; 16],
+    pub host: [u8; 253],
+    pub length: usize,
+    pub port: u16,
+}
+/// Read a raw operator peer address or a checksummed addr literal as accepted by Peer::from_str.
+pub fn parse(data: &[u8], s: Span) -> Option<Address>;
+/// Require the canonical checksummed addr literal used by network.public_address.
+pub fn literal(data: &[u8], s: Span) -> Option<Address>;
+/// Read the stock node's plain or checked address setting and normalize the DNS hostname.
+pub fn configured(data: &[u8], s: Span) -> Option<Address>;

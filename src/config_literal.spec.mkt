@@ -1,0 +1,5 @@
+use payload::Span;
+/// Decode one hexadecimal digit in either case.
+pub fn nibble(c: u8) -> Option<u8>;
+/// Verify the stock Norito tag, nonempty body and uppercase CRC-16/CCITT, and return its body.
+pub fn checked(data: &[u8], s: Span, tag: &[u8]) -> Option<Span>;

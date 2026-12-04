@@ -1,0 +1,52 @@
+// Print the original graph's path order, without exposing the contents of any source.
+fn graph(path: &[u8], n: usize, arena: &mut [u8], paths: &mut [u8]) -> u8
+    uses io
+{
+    let loaded = source_graph::read(&path, n, &mut arena, &mut paths);
+    let wiped = os_wipe(&mut arena);
+    if wiped != 0 {
+        return 1;
+    }
+    let sources = match loaded {
+        Some(x) => x,
+        None => {
+            return 2;
+        }
+    };
+    let mut i: usize = 0;
+    while i < sources.count
+        decreases sources.count - i
+    {
+        let mut name = [0u8; 4096];
+        let size = source_graph::origin(&sources, &paths, sources.order[i] as usize, &mut name);
+        let used = match size {
+            Some(x) => x,
+            None => {
+                return 1;
+            }
+        };
+        print_uint(used as u64);
+        println();
+        let mut j: usize = 0;
+        while j < used
+            decreases used - j
+        {
+            print_uint(name[j] as u64);
+            println();
+            j += 1;
+        }
+        i += 1;
+    }
+    0
+}
+fn main() -> u8
+    uses io
+{
+    let mut path = [0u8; 4096];
+    let n = os_arg(1, &mut path);
+    if n <= 0 {
+        return 64;
+    }
+    let status = graph(&path, n as usize, &mut scratch_bytes(8388608), &mut scratch_bytes(262144));
+    status
+}
