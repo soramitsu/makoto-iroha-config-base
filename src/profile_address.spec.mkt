@@ -8,9 +8,545 @@ pub struct Address {
     pub length: usize,
     pub port: u16,
 }
+spec fn decimal(data: Seq<u8>, end: int, n: int, value: u32, max: u32) -> int
+    requires 0 <= n <= end <= data.len() && value <= max && max <= 65535
+    decreases n
+{
+    if n == 0 {
+        value as int
+    } else {
+        let c = data[end - n];
+        if c < 48 || c > 57 {
+            -1
+        } else {
+            let next = (value * 10 + (c - 48)) as u32;
+            if next > max { -1 } else { decimal(data, end, n - 1, next, max) }
+        }
+    }
+}
+
+spec fn read_number(data: Seq<u8>, start: usize, end: usize, max: u32) -> int {
+    if start >= end || end > data.len() || max > 65535 {
+        -1
+    } else {
+        let first = if data[start] == 43 { start + 1 } else { start as int };
+        if first == end { -1 } else { decimal(data, end as int, end - first, 0, max) }
+    }
+}
+
+spec fn delimiter(data: Seq<u8>, end: int, n: int, c: u8) -> int
+    requires 0 <= n <= end <= data.len()
+    decreases n
+{
+    if n == 0 || data[end - n] == c { end - n } else { delimiter(data, end, n - 1, c) }
+}
+
+spec fn octets(data: Seq<u8>, start: usize, end: usize, n: int) -> bool
+    requires 0 <= n <= 4
+    decreases n
+{
+    if n == 0 || start >= end || end > data.len() {
+        false
+    } else {
+        let sep = delimiter(data, end as int, end - start, 46);
+        if sep < start || sep > end {
+            false
+        } else {
+            let word = read_number(data, start, sep as usize, 255);
+            if word < 0 || word > 255 {
+                false
+            } else {
+                if n == 1 {
+                    sep == end
+                } else if sep == end {
+                    false
+                } else {
+                    octets(data, (sep + 1) as usize, end, n - 1)
+                }
+            }
+        }
+    }
+}
+
+// A successfully parsed IPv4 octet has canonical spelling when it has
+// neither a plus sign nor leading zeroes.
+spec fn canonical_octets(data: Seq<u8>, start: usize, end: usize, n: int) -> bool
+    requires 0 <= n <= 4
+    decreases n
+{
+    if n == 0 || start >= end || end > data.len() {
+        false
+    } else {
+        let sep = delimiter(data, end as int, end - start, 46);
+        if sep <= start
+            || sep > end
+            || data[start] == 43
+            || (sep - start > 1 && data[start] == 48) {
+            false
+        } else if n == 1 {
+            sep == end
+        } else if sep == end {
+            false
+        } else {
+            canonical_octets(data, (sep + 1) as usize, end, n - 1)
+        }
+    }
+}
+
+spec fn hex_digits(data: Seq<u8>, end: int, n: int, word: u16) -> int
+    requires 0 <= n <= end <= data.len()
+    decreases n
+{
+    if n == 0 {
+        word as int
+    } else {
+        let d = config_literal::hex_digit(data[end - n]);
+        if d < 0 || d > 15 || word > 4095 {
+            -1
+        } else {
+            hex_digits(data, end, n - 1, (word * 16 + d) as u16)
+        }
+    }
+}
+
+spec fn group_count(data: Seq<u8>, start: usize, end: usize, left: int) -> int
+    requires 0 <= left <= 8
+    decreases left
+{
+    if start > end || end > data.len() {
+        -1
+    } else if start == end {
+        8 - left
+    } else if left == 0 {
+        -1
+    } else {
+        let pos = delimiter(data, end as int, end - start, 58);
+        if pos <= start || pos > end || pos - start > 4 || pos + 1 == end {
+            -1
+        } else if hex_digits(data, pos, pos - start, 0) < 0 {
+            -1
+        } else {
+            let next = if pos < end { pos + 1 } else { pos };
+            group_count(data, next as usize, end, left - 1)
+        }
+    }
+}
+
+spec fn next_group(pos: int, end: usize) -> usize {
+    if 0 <= pos < end { (pos + 1) as usize } else { end }
+}
+
+spec fn group_value(data: Seq<u8>, start: usize, pos: int) -> u16 {
+    if start >= pos || pos > data.len() {
+        0
+    } else {
+        let w = hex_digits(data, pos, pos - start, 0);
+        if 0 <= w <= 65535 { w as u16 } else { 0 }
+    }
+}
+
+spec fn with_tail(head: [u16; 8], tail: [u16; 8], count: int, n: int) -> [u16; 8]
+    requires 0 <= n <= count <= 8
+    decreases n
+{
+    if n == 0 {
+        head
+    } else {
+        let prev = with_tail(head, tail, count, n - 1);
+        prev.update(8 - count + n - 1, tail[n - 1])
+    }
+}
+
+spec fn packed(words: [u16; 8], n: int) -> [u8; 16]
+    requires 0 <= n <= 8
+    decreases n
+{
+    if n == 0 {
+        [0u8; 16]
+    } else {
+        let prev = packed(words, n - 1);
+        let w = words[n - 1];
+        prev.update(2 * (n - 1), (w >> 8) as u8)
+            .update(2 * (n - 1) + 1, (w & 255u16) as u8)
+    }
+}
+
+spec fn doubled(data: Seq<u8>, end: int, n: int) -> int
+    requires 0 <= n <= end <= data.len()
+    decreases n
+{
+    if n < 2 {
+        end
+    } else if data[end - n] == 58 && data[end - n + 1] == 58 {
+        end - n
+    } else {
+        doubled(data, end, n - 1)
+    }
+}
+
+spec fn cut_point(data: Seq<u8>, start: usize, end: usize) -> usize {
+    if start >= end || end > data.len() {
+        end
+    } else {
+        let cut = doubled(data, end as int, end - start);
+        if start <= cut <= end { cut as usize } else { end }
+    }
+}
+
+spec fn ipv6_host(data: Seq<u8>, start: usize, end: usize) -> bool {
+    if start >= end || end > data.len() {
+        false
+    } else {
+        let cut = doubled(data, end as int, end - start);
+        if cut < start || cut > end {
+            false
+        } else {
+            let head = group_count(data, start, cut as usize, 8);
+            if cut == end {
+                head == 8
+            } else if cut + 2 > end || head < 0 {
+                false
+            } else {
+                let tail = group_count(data, (cut + 2) as usize, end, 8);
+                tail >= 0 && head + tail < 8
+            }
+        }
+    }
+}
+
+// A bracketed IPv6 spelling with exactly one numeric port suffix.
+// Invalid endpoints return -1. Compression is optional.
+spec fn ipv6_port(data: Seq<u8>, s: Span) -> int {
+    if s.start >= s.end || s.end > data.len() || data[s.start] != 91 {
+        -1
+    } else {
+        let begin = s.start + 1;
+        let end = delimiter(data, s.end as int, s.end - begin, 93);
+        if begin >= end || end + 2 >= s.end || data[end + 1] != 58 {
+            -1
+        } else if ipv6_host(data, begin as usize, end as usize) {
+            read_number(data, (end + 2) as usize, s.end, 65535)
+        } else {
+            -1
+        }
+    }
+}
+
+// Select the first longest run of at least two all-zero words.
+// The endpoint is exclusive and zero denotes no compression.
+spec fn zero_suffix(ip: [u8; 16], n: int) -> int
+    requires 0 <= n <= 8
+    decreases n
+{
+    if n == 0 || ip[2 * (n - 1)] != 0 || ip[2 * (n - 1) + 1] != 0 {
+        0
+    } else {
+        zero_suffix(ip, n - 1) + 1
+    }
+}
+
+spec fn run_end(ip: [u8; 16], n: int) -> int
+    requires 0 <= n <= 8
+    decreases n
+{
+    if n == 0 {
+        0
+    } else {
+        let best = run_end(ip, n - 1);
+        let count = zero_suffix(ip, n);
+        if 0 <= best <= 8 && count >= 2 && count > zero_suffix(ip, best) { n } else { best }
+    }
+}
+
+spec fn run_begin(ip: [u8; 16], right: int) -> int {
+    if 0 <= right <= 8 { right - zero_suffix(ip, right) } else { 0 }
+}
+
+spec fn ip_word(ip: [u8; 16], i: int) -> u16
+    requires 0 <= i < 8
+{
+    ((ip[i * 2] as u16) << 8) | (ip[i * 2 + 1] as u16)
+}
+
+spec fn hex_width(word: u16) -> int {
+    if word < 16 { 1 } else if word < 256 { 2 } else if word < 4096 { 3 } else { 4 }
+}
+
+spec fn columns(ip: [u8; 16], left: int, right: int, n: int) -> int
+    requires 0 <= n <= 8
+    decreases n
+{
+    if n == 0 {
+        0
+    } else {
+        let before = columns(ip, left, right, n - 1);
+        let i = n - 1;
+        if left <= i < right {
+            if i == left { before + 2 } else { before }
+        } else {
+            let start = if i > 0 && i != right { before + 1 } else { before };
+            start + hex_width(ip_word(ip, i))
+        }
+    }
+}
+
+spec fn width(ip: [u8; 16]) -> int {
+    let right = run_end(ip, 8);
+    let left = run_begin(ip, right);
+    columns(ip, left, right, 8)
+}
+
+spec fn marker(ip: [u8; 16]) -> int {
+    let right = run_end(ip, 8);
+    let left = run_begin(ip, right);
+    if 0 <= left < right <= 8 { columns(ip, left, right, left) } else { -1 }
+}
+
+// Project the canonical width or double-colon offset from a run of parsed words.
+spec fn projection(data: Seq<u8>, start: usize, end: usize, left: int, words: [u16; 8], mark: bool) -> int
+    requires 0 <= left <= 8
+    decreases left
+{
+    if start >= end || end > data.len() || left == 0 {
+        if mark { marker(packed(words, 8)) } else { width(packed(words, 8)) }
+    } else {
+        let pos = delimiter(data, end as int, end - start, 58);
+        let w = group_value(data, start, pos);
+        projection(data, next_group(pos, end), end, left - 1, words.update(8 - left, w), mark)
+    }
+}
+
+// For a full eight-word input, normalization can be projected directly
+// from the word parser, including the chosen compression's byte offset.
+spec fn full_projection(data: Seq<u8>, s: Span, mark: bool) -> int {
+    if s.start >= s.end || s.end > data.len() {
+        -1
+    } else {
+        let begin = (s.start + 1) as usize;
+        let end = delimiter(data, s.end as int, s.end - begin, 93);
+        if begin >= end || end >= s.end || cut_point(data, begin, end as usize) != end {
+            -1
+        } else {
+            projection(data, begin, end as usize, 8, [0u16; 8], mark)
+        }
+    }
+}
+
+spec fn rendered(a: Address, count: int, mark: int) -> bool {
+    (count < 0 || a.length == count)
+        && (mark < 0 || (mark + 1 < a.length <= 253 && a.host[mark] == 58 && a.host[mark + 1] == 58))
+}
+
+spec fn allowed(c: u8, canonical: bool, normalized: bool) -> bool {
+    let upper = 65 <= c <= 90;
+    c != 0
+        && !(canonical && upper)
+        && (!normalized
+            || upper
+            || 97 <= c <= 122
+            || 48 <= c <= 57
+            || c == 45
+            || c == 46
+            || c == 95)
+}
+
+spec fn valid_chars(data: Seq<u8>, end: int, n: int, canonical: bool, normalized: bool) -> bool
+    requires 0 <= n <= end <= data.len()
+    decreases n
+{
+    n == 0
+        || (allowed(data[end - n], canonical, normalized)
+            && valid_chars(data, end, n - 1, canonical, normalized))
+}
+
+spec fn normal(c: u8, normalized: bool) -> u8 {
+    if normalized && 65 <= c <= 90 { (c + 32) as u8 } else { c }
+}
+
+spec fn first_colon(data: Seq<u8>, s: Span) -> int {
+    if s.start >= s.end || s.end > data.len() {
+        -1
+    } else {
+        delimiter(data, s.end as int, s.end - s.start, 58)
+    }
+}
+
+// A non-IP host with a numeric port. The configured parser applies
+// its character policy and case normalization separately.
+spec fn named_peer(data: Seq<u8>, s: Span) -> bool {
+    let at = first_colon(data, s);
+    s.start < at
+        && at + 1 < s.end
+        && s.end <= data.len()
+        && at - s.start <= 253
+        && data[s.start] != 91
+        && data[at] == 58
+        && !octets(data, s.start, at as usize, 4)
+        && read_number(data, (at + 1) as usize, s.end, 65535) >= 0
+}
+
+spec fn canonical_v4(data: Seq<u8>, s: Span) -> bool {
+    let at = first_colon(data, s);
+    s.start < at
+        && at + 1 < s.end
+        && s.end <= data.len()
+        && at - s.start <= 15
+        && data[s.start] != 91
+        && data[at] == 58
+        && octets(data, s.start, at as usize, 4)
+        && canonical_octets(data, s.start, at as usize, 4)
+        && data[at + 1] != 43
+        && !(s.end - at > 2 && data[at + 1] == 48)
+        && read_number(data, (at + 1) as usize, s.end, 65535) >= 0
+}
+
+spec fn tagged(data: Seq<u8>, s: Span) -> bool {
+    s.end <= data.len()
+        && s.end - s.start >= 5
+        && data[s.start] == 97
+        && data[s.start + 1] == 100
+        && data[s.start + 2] == 100
+        && data[s.start + 3] == 114
+        && data[s.start + 4] == 58
+}
+
+spec fn checked_v4(data: Seq<u8>, s: Span) -> bool {
+    s.start + 10 < s.end
+        && s.end <= data.len()
+        && tagged(data, s)
+        && config_literal::matches(data, s, b"addr")
+        && canonical_v4(data, Span { start: (s.start + 5) as usize, end: (s.end - 5) as usize })
+}
+
+spec fn plain_name(data: Seq<u8>, s: Span) -> bool {
+    named_peer(data, s)
+        && valid_chars(data, first_colon(data, s), first_colon(data, s) - s.start, false, false)
+}
+
 /// Read a raw operator peer address or a checksummed addr literal as accepted by Peer::from_str.
-pub fn parse(data: &[u8], s: Span) -> Option<Address>;
+pub fn parse(data: &[u8], s: Span) -> Option<Address>
+    ensures ipv6_port(data, s) >= 0
+        ==> (match result {
+            Some(a) => a.kind == 1 && a.port == ipv6_port(data, s)
+                && rendered(a, full_projection(data, s, false), full_projection(data, s, true)),
+            None => false,
+        })
+    ensures match result {
+        Some(a) => a.kind <= 2 && 0 < a.length <= 253,
+        None => true,
+    }
+    ensures plain_name(data, s)
+        ==> (match result {
+            Some(a) => valid_chars(
+                data,
+                first_colon(data, s),
+                first_colon(data, s) - s.start,
+                false,
+                false,
+            )
+                && a.kind == 2
+                && a.length == first_colon(data, s) - s.start
+                && a.host[0] == data[s.start]
+                && a.port == read_number(data, (first_colon(data, s) + 1) as usize, s.end, 65535),
+            None => !valid_chars(
+                data,
+                first_colon(data, s),
+                first_colon(data, s) - s.start,
+                false,
+                false,
+            ),
+        })
+    ensures forall |k in 0..253|
+        plain_name(data, s) && s.start + k < first_colon(data, s)
+            ==> match result {
+                Some(a) => a.host[k] == normal(data[s.start + k], false),
+                None => true,
+            };
 /// Require the canonical checksummed addr literal used by network.public_address.
-pub fn literal(data: &[u8], s: Span) -> Option<Address>;
+pub fn literal(data: &[u8], s: Span) -> Option<Address>
+    ensures checked_v4(data, s)
+        ==> (match result {
+            Some(a) => a.kind == 0 && a.length <= 15,
+            None => false,
+        })
+    ensures match result {
+        Some(a) => a.kind <= 2 && 0 < a.length <= 253 && config_literal::matches(data, s, b"addr"),
+        None => true,
+    };
 /// Read the stock node's plain or checked address setting and normalize the DNS hostname.
-pub fn configured(data: &[u8], s: Span) -> Option<Address>;
+pub fn configured(data: &[u8], s: Span) -> Option<Address>
+    ensures checked_v4(data, s)
+        ==> (match result {
+            Some(a) => a.kind == 0 && a.length <= 15,
+            None => false,
+        })
+    ensures match result {
+        Some(a) => a.kind <= 2 && 0 < a.length <= 253,
+        None => true,
+    }
+    ensures !tagged(data, s) && named_peer(data, s)
+        ==> (match result {
+            Some(a) => valid_chars(
+                data,
+                first_colon(data, s),
+                first_colon(data, s) - s.start,
+                false,
+                true,
+            )
+                && a.kind == 2
+                && a.length == first_colon(data, s) - s.start
+                && a.host[0] == normal(data[s.start], true)
+                && a.port == read_number(data, (first_colon(data, s) + 1) as usize, s.end, 65535),
+            None => !valid_chars(
+                data,
+                first_colon(data, s),
+                first_colon(data, s) - s.start,
+                false,
+                true,
+            ),
+        })
+    ensures forall |k in 0..253|
+        !tagged(data, s) && named_peer(data, s) && s.start + k < first_colon(data, s)
+            ==> match result {
+                Some(a) => a.host[k] == normal(data[s.start + k], true),
+                None => true,
+            };
+
+example parse(b"A:1", Span { start: 0, end: 3 }) == Some(Address {
+    kind: 2,
+    ip: [0u8; 16],
+    host: [0u8; 253].update(0, 65),
+    length: 1,
+    port: 1,
+});
+example parse(b"A:1", Span { start: 0, end: 3 }) != None;
+example configured(b"A:1", Span { start: 0, end: 3 }) == Some(Address {
+    kind: 2,
+    ip: [0u8; 16],
+    host: [0u8; 253].update(0, 97),
+    length: 1,
+    port: 1,
+});
+example configured(b"bad host:1", Span { start: 0, end: 10 }) != Some(Address {
+    kind: 2,
+    ip: [0u8; 16],
+    host: [0u8; 253],
+    length: 8,
+    port: 1,
+});
+example literal(b"addr:a:1#AD00", Span { start: 0, end: 13 }) == Some(Address {
+    kind: 2,
+    ip: [0u8; 16],
+    host: [0u8; 253].update(0, 97),
+    length: 1,
+    port: 1,
+});
+example literal(b"addr:a:1#0000", Span { start: 0, end: 13 }) != Some(Address {
+    kind: 2,
+    ip: [0u8; 16],
+    host: [0u8; 253].update(0, 97),
+    length: 1,
+    port: 1,
+});
+example literal(b"addr:192.0.2.1:80#2AF7", Span { start: 0, end: 22 }) != None;
+example configured(b"addr:192.0.2.1:80#2AF7", Span { start: 0, end: 22 }) != None;

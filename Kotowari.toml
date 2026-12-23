@@ -1,0 +1,3 @@
+# The reader needs file access. The conformance driver has its own manifest.
+[capabilities]
+allow = ["fs"]

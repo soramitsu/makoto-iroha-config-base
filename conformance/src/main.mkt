@@ -1,6 +1,6 @@
 // Print the original graph's path order, without exposing the contents of any source.
 fn graph(path: &[u8], n: usize, arena: &mut [u8], paths: &mut [u8]) -> u8
-    uses io
+    uses io, fs
 {
     let loaded = source_graph::read(&path, n, &mut arena, &mut paths);
     let wiped = os_wipe(&mut arena);
@@ -40,7 +40,7 @@ fn graph(path: &[u8], n: usize, arena: &mut [u8], paths: &mut [u8]) -> u8
     0
 }
 fn main() -> u8
-    uses io
+    uses alloc, io, env, fs
 {
     let mut path = [0u8; 4096];
     let n = os_arg(1, &mut path);

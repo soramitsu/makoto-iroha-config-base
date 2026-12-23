@@ -10,7 +10,24 @@ Each read checks the native device, inode, link count, size, modification and ch
 
 ## Verify
 
-Use the [source-bound file host compiler](https://github.com/soramitsu/makoto/pull/3) and the declared sibling Kamotsu libraries. The public compiler branch includes `os_file_snapshot` with a fixed 64-byte record. Filesystem conformance uses its checked native back end.
+Use Makoto 0.2 with the sibling TOML, Norito, SHA-2
+and SIMD UTF-8 dependencies. The reader declares `uses fs`. Its separate
+conformance driver uses `env` for arguments, `alloc` for scratch
+space, `io` for console output and `fs` to read the source files.
+
+The included verifier policy grants the library file access only. A
+local rehearsal with `--unreviewed` still requires every proof and an
+empty assumption ledger. Specification approval is separate.
+
+```sh
+kamotsu build --release --unreviewed
+kamotsu verify --unreviewed --policy Kotowari.toml \
+    target/release/iroha_config_base.ofuda target/release/iroha_config_base
+kamotsu build --release --unreviewed --locked
+```
+
+To compare the source order and refusals with the Rust implementation,
+set `IROHA` to the source tree used to build the reference.
 
 ```sh
 kamotsu --package . test --native

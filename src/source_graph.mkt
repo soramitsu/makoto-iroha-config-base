@@ -1,25 +1,47 @@
 use toml_reader::cursor;
-fn same(a: &[u8], b: &[u8], n: usize) -> bool {
+
+fn same(a: &[u8], b: &[u8], n: usize) -> bool
+    ensures result ==> n <= a.len() && n <= b.len() && (forall |j in 0..n| a[j] == b[j])
+    ensures n <= a.len() && n <= b.len() && (forall |j in 0..n| a[j] == b[j]) ==> result
+{
     if n > a.len() || n > b.len() {
         return false;
     }
     let mut i: usize = 0;
     while i < n
+        invariant i <= n
+        invariant forall |j in 0..i| a[j] == b[j]
         decreases n - i
     {
         if a[i] != b[i] {
+            // The first mismatching byte refutes equality of the complete prefix.
+            proof {
+                if forall |j in 0..n| a[j] == b[j] {
+                    assert a[i] == b[i];
+                }
+            }
             return false;
         }
         i += 1;
     }
     true
 }
-fn copy(data: &[u8], at: usize, n: usize, out: &mut [u8], offset: usize) -> bool {
+
+fn copy(data: &[u8], at: usize, n: usize, out: &mut [u8], offset: usize) -> bool
+    ensures result == (at + n <= data.len() && offset + n <= out.len())
+    ensures !result ==> out == old(out)
+    ensures result ==> (forall |j in 0..n| out[offset + j] == data[at + j])
+    ensures forall |j in 0..out.len()| (j < offset || j >= offset + n) ==> out[j] == old(out)[j]
+{
     if at > data.len() || n > data.len() - at || offset > out.len() || n > out.len() - offset {
         return false;
     }
     let mut i: usize = 0;
     while i < n
+        invariant i <= n
+        invariant forall |j in 0..i| out[offset + j] == data[at + j]
+        invariant forall |j in 0..out.len()|
+            (j < offset || j >= offset + i) ==> out[j] == old(out)[j]
         decreases n - i
     {
         out[offset + i] = data[at + i];
@@ -27,8 +49,9 @@ fn copy(data: &[u8], at: usize, n: usize, out: &mut [u8], offset: usize) -> bool
     }
     true
 }
+
 fn same_path_file(path: &[u8], length: usize, stamp: &[u8; 64]) -> bool
-    uses io
+    uses fs
 {
     let fd = os_open(&path, length, 0);
     if fd < 0 {
@@ -47,7 +70,11 @@ fn load_file(
     arena: &mut [u8],
     start: usize,
 ) -> Option<usize>
-    uses io
+    uses fs
+    ensures match result {
+        Some(end) => start <= end && end <= arena.len() && end <= 8388608 && end <= start + 1048576,
+        None => true,
+    }
 {
     let sz = match payload::read_word(&stamp, 24, 32, 8) {
         Some(w) => w.value,
@@ -90,7 +117,12 @@ fn find_extends(data: &[u8], s: Span) -> Option<Span> {
     while c.pos < c.end
         decreases c.end - c.pos
     {
+        let before = c.pos;
+        let limit = c.end;
         let field = toml_reader::next(&data, &mut c);
+        if c.pos <= before || c.end != limit {
+            return None;
+        }
         match field {
             Some(f) => {
                 if f.length > 7 && f.path[7] == 46 && same(&f.path, &expected, 7) {
@@ -154,6 +186,9 @@ fn extend(
     lengths: &mut [usize; 64],
     first: usize,
 ) -> Option<usize> {
+    if s.start > s.end || s.end > data.len() {
+        return None;
+    }
     if s.start == s.end {
         return Some(first);
     }
@@ -180,7 +215,12 @@ fn extend(
     while items.pos < items.end
         decreases items.end - items.pos
     {
+        let before = items.pos;
+        let limit = items.end;
         let element = toml_reader::element(&data, &mut items);
+        if items.pos <= before || items.end != limit {
+            return None;
+        }
         match element {
             Some(word) => {
                 if next >= 64 {
@@ -204,6 +244,33 @@ fn extend(
     }
     if items.ok { Some(next) } else { None }
 }
+fn directory(parent: &[u8], length: usize) -> usize
+    requires length <= parent.len()
+    ensures result <= length
+    ensures result == prefix_len(parent, length as int)
+{
+    let mut prefix: usize = 0;
+    let mut i: usize = 0;
+    while i < length
+        invariant i <= length && prefix <= i
+        invariant prefix == prefix_len(parent, i as int)
+        decreases length - i
+    {
+        if parent[i] == 47 {
+            prefix = i + 1;
+        }
+        i += 1;
+    }
+    prefix
+}
+
+fn base_len(parent: &[u8], length: usize, child: &[u8]) -> usize
+    requires length <= parent.len() && child.len() > 0
+    ensures result <= length && result == base(parent, length, child)
+{
+    if child[0] == 47 { 0usize } else { directory(&parent, length) }
+}
+
 pub fn relative(
     parent: &[u8],
     length: usize,
@@ -214,18 +281,7 @@ pub fn relative(
     if length > parent.len() || used == 0 || used > child.len() {
         return None;
     }
-    let mut prefix: usize = 0;
-    if child[0] != 47 {
-        let mut i: usize = 0;
-        while i < length
-            decreases length - i
-        {
-            if parent[i] == 47 {
-                prefix = i + 1;
-            }
-            i += 1;
-        }
-    }
+    let prefix = base_len(&parent, length, &child);
     if prefix >= 4096 || used >= 4096 - prefix {
         return None;
     }
@@ -234,6 +290,9 @@ pub fn relative(
     if a && b { Some(prefix + used) } else { None }
 }
 pub fn public_file(path: &[u8], length: usize, out: &mut [u8]) -> Option<usize> {
+    if length == 0 || length > path.len() {
+        return None;
+    }
     let fd = os_open(&path, length, 0);
     if fd < 0 {
         return None;
@@ -248,7 +307,7 @@ pub fn public_file(path: &[u8], length: usize, out: &mut [u8]) -> Option<usize> 
     if closed == 0 { value } else { None }
 }
 pub fn origin(sources: &Sources, paths: &[u8], index: usize, out: &mut [u8]) -> Option<usize> {
-    if index >= sources.count {
+    if index >= sources.count || index >= 64 {
         return None;
     }
     let at = (sources.origins[index] as usize) * 4096;
@@ -284,6 +343,10 @@ pub fn read(root: &[u8], length: usize, arena: &mut [u8], paths: &mut [u8]) -> O
     let mut unique: usize = 0;
     let mut steps: usize = 0;
     while size > 0 && steps < 128
+        invariant size <= 128 && unique <= 64
+        invariant sources.count <= 64
+        invariant forall |i in 0..sources.count| sources.order[i] < 64
+        invariant sources.bytes <= 8388608 && sources.bytes <= arena.len()
         decreases 128 - steps
     {
         steps += 1;
@@ -291,6 +354,9 @@ pub fn read(root: &[u8], length: usize, arena: &mut [u8], paths: &mut [u8]) -> O
         let code = stack[size] as usize;
         if code >= 64 {
             let index = code - 64;
+            if index >= 64 || sources.count >= 64 {
+                return None;
+            }
             sources.order[sources.count] = index as u8;
             sources.count += 1;
             phases[index] = 2;
@@ -326,7 +392,7 @@ pub fn read(root: &[u8], length: usize, arena: &mut [u8], paths: &mut [u8]) -> O
             }
             if matched {
                 let closed = os_close(fd);
-                if closed != 0 || phases[at] == 1 {
+                if closed != 0 || at >= unique || phases[at] == 1 {
                     return None;
                 }
             } else {
@@ -376,14 +442,18 @@ pub fn read(root: &[u8], length: usize, arena: &mut [u8], paths: &mut [u8]) -> O
                         return None;
                     }
                 };
-                let depth = parents[code] as usize;
-                if refs > prev && depth >= 32 {
+                if refs > 64 {
                     return None;
                 }
+                let depth = parents[code] as usize;
                 let mut rev = refs;
                 while rev > prev
+                    invariant rev <= 64 && size <= 128
                     decreases rev - prev
                 {
+                    if size >= 128 || depth >= 32 {
+                        return None;
+                    }
                     rev -= 1;
                     parents[rev] = (depth + 1) as u8;
                     stack[size] = rev as u8;
@@ -407,9 +477,5 @@ fn relatives_use_the_declaring_files_directory_and_preserve_absolute_paths() {
     let a = relative(&parent, parent.len(), &absolute, absolute.len(), &mut out);
     let equal = same(&out, &absolute, absolute.len());
     let empty = relative(&parent, parent.len(), &absolute, 0, &mut out);
-    assert n == Some(23usize)
-        && equivalent
-        && a == Some(11usize)
-        && equal
-        && empty == None;
+    assert n == Some(23usize) && equivalent && a == Some(11usize) && equal && empty == None;
 }

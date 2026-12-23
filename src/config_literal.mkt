@@ -9,12 +9,61 @@ pub fn nibble(c: u8) -> Option<u8> {
         None
     }
 }
+
+fn checksum(data: &[u8], start: usize, stop: usize) -> u16
+    requires start <= stop <= data.len()
+    ensures result == config_literal::crc(data, start as int, stop as int)
+{
+    let mut crc = 0xffffu16;
+    let mut i = start;
+    while i < stop
+        invariant start <= i <= stop
+        invariant crc == config_literal::crc(data, start as int, i as int)
+        decreases stop - i
+    {
+        crc ^= (data[i] as u16) << 8;
+        let mut bit: usize = 0;
+        while bit < 8
+            invariant bit <= 8
+            invariant crc
+                == bits(
+                    config_literal::crc(data, start as int, i as int) ^ ((data[i] as u16) << 8),
+                    bit as int,
+                )
+            decreases 8 - bit
+        {
+            let high = (crc & 0x8000u16) != 0;
+            crc = (crc & 0x7fffu16) << 1;
+            if high {
+                crc ^= 0x1021u16;
+            }
+            bit += 1;
+        }
+        i += 1;
+    }
+    crc
+}
+
+fn digit_at(value: u16, index: usize) -> u8
+    requires index < 4
+    ensures result == digit(value, index as int)
+{
+    let digits = b"0123456789ABCDEF";
+    let shift = (12 - 4 * index) as u32;
+    digits[((value >> shift) & 15u16) as usize]
+}
+
 pub fn checked(data: &[u8], s: Span, tag: &[u8]) -> Option<Span> {
-    if s.start > s.end || s.end > data.len() || s.end - s.start <= tag.len() + 6 {
+    if s.start > s.end
+        || s.end > data.len()
+        || s.end - s.start <= 6
+        || tag.len() >= s.end - s.start - 6 {
         return None;
     }
     let mut i: usize = 0;
     while i < tag.len()
+        invariant i <= tag.len()
+        invariant forall |j in 0..i| data[s.start + j] == tag[j]
         decreases tag.len() - i
     {
         if data[s.start + i] != tag[i] {
@@ -27,32 +76,14 @@ pub fn checked(data: &[u8], s: Span, tag: &[u8]) -> Option<Span> {
     if data[at] != 58 || data[stop] != 35 {
         return None;
     }
-    let mut crc = 0xffffu16;
-    i = s.start;
-    while i < stop
-        decreases stop - i
-    {
-        crc ^= (data[i] as u16) << 8;
-        let mut bit: usize = 0;
-        while bit < 8
-            decreases 8 - bit
-        {
-            let high = (crc & 0x8000u16) != 0;
-            crc = (crc & 0x7fffu16) << 1;
-            if high {
-                crc ^= 0x1021u16;
-            }
-            bit += 1;
-        }
-        i += 1;
-    }
-    let digits = b"0123456789ABCDEF";
+    let crc = checksum(&data, s.start, stop);
     i = 0;
     while i < 4
+        invariant i <= 4
+        invariant forall |j in 0..i| data[stop + 1 + j] == digit(crc, j)
         decreases 4 - i
     {
-        let shift = (12 - 4 * i) as u32;
-        if data[stop + 1 + i] != digits[((crc >> shift) & 15u16) as usize] {
+        if data[stop + 1 + i] != digit_at(crc, i) {
             return None;
         }
         i += 1;

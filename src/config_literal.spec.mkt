@@ -1,5 +1,88 @@
 use payload::Span;
+
+pub spec fn hex_digit(c: u8) -> int {
+    if 48 <= c <= 57 {
+        c - 48
+    } else if 65 <= c <= 70 {
+        c - 55
+    } else if 97 <= c <= 102 {
+        c - 87
+    } else {
+        -1
+    }
+}
+
 /// Decode one hexadecimal digit in either case.
-pub fn nibble(c: u8) -> Option<u8>;
+pub fn nibble(c: u8) -> Option<u8>
+    ensures match result {
+        Some(v) => v == hex_digit(c),
+        None => hex_digit(c) == -1,
+    }
+    ensures result
+        == (if c >= 48 && c <= 57 {
+            Some((c - 48) as u8)
+        } else if c >= 65 && c <= 70 {
+            Some((c - 55) as u8)
+        } else if c >= 97 && c <= 102 {
+            Some((c - 87) as u8)
+        } else {
+            None
+        });
+
+spec fn bits(seed: u16, n: int) -> u16
+    requires 0 <= n <= 8
+    decreases n
+{
+    if n == 0 {
+        seed
+    } else {
+        let prev = bits(seed, n - 1);
+        let shifted = (prev & 0x7fffu16) << 1;
+        if (prev & 0x8000u16) != 0 { shifted ^ 0x1021u16 } else { shifted }
+    }
+}
+
+spec fn crc(data: Seq<u8>, start: int, end: int) -> u16
+    requires 0 <= start <= end <= data.len()
+    decreases end - start
+{
+    if end == start {
+        0xffffu16
+    } else {
+        let prev = crc(data, start, end - 1);
+        bits(prev ^ ((data[end - 1] as u16) << 8), 8)
+    }
+}
+
+spec fn digit(value: u16, index: int) -> u8
+    requires 0 <= index < 4
+{
+    let digits = b"0123456789ABCDEF";
+    let shift = (12 - 4 * index) as u32;
+    digits[((value >> shift) & 15u16) as int]
+}
+
+pub spec fn matches(data: Seq<u8>, s: Span, tag: Seq<u8>) -> bool {
+    let stop = s.end - 5;
+    s.end <= data.len()
+        && s.start + tag.len() + 1 < stop
+        && data.subrange(s.start, s.start + tag.len()) == tag
+        && data[s.start + tag.len()] == 58
+        && data[stop] == 35
+        && (forall |i in 0..4| data[stop + 1 + i] == digit(crc(data, s.start as int, stop), i))
+}
+
 /// Verify the stock Norito tag, nonempty body and uppercase CRC-16/CCITT, and return its body.
-pub fn checked(data: &[u8], s: Span, tag: &[u8]) -> Option<Span>;
+pub fn checked(data: &[u8], s: Span, tag: &[u8]) -> Option<Span>
+    ensures match result {
+        Some(body) => matches(data, s, tag)
+            && body.start == s.start + tag.len() + 1
+            && body.start < body.end
+            && body.end + 5 == s.end,
+        None => !matches(data, s, tag),
+    };
+
+example nibble(102) == Some(15);
+example nibble(71) != Some(16);
+example checked(b"!x:6#01FE!", Span { start: 1, end: 9 }, b"x") == Some(Span { start: 3, end: 4 });
+example checked(b"!x:6#01fe!", Span { start: 1, end: 9 }, b"x") != Some(Span { start: 3, end: 4 });
